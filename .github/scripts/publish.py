@@ -9,11 +9,15 @@ import sys
 from zipfile import ZipFile
 
 
+def package_info(apk, sdk):
+    return subprocess.check_output([sdk / "aapt2", "dump", "badging", apk], text=True).splitlines()[0]
+
+
 def sign(apk, code, key, sdk):
-    metadata = subprocess.check_output([sdk / "aapt2", "dump", "badging", apk], text=True)
+    metadata = package_info(apk, sdk)
     expected = f"package: name='dev.maccam912.afterlight' versionCode='{code}' versionName='0.3.{code}'"
     if not metadata.startswith(expected):
-        raise ValueError(f"Unexpected APK metadata: {metadata.splitlines()[0]}")
+        raise ValueError(f"Unexpected APK metadata: {metadata}")
     with ZipFile(apk) as archive:
         if not archive.getinfo("lib/arm64-v8a/libcinder.so").file_size:
             raise ValueError("Empty native library")
@@ -40,6 +44,10 @@ def publish(work, sdk, revisions):
                    if re.fullmatch(r"build-[0-9]+", tag) and not r["draft"]
                    and not r["prerelease"]), default=0)
 
+    # download-artifact extracts a single match directly into the destination,
+    # even for a matrix where just one build succeeded. Match it by version.
+    single = work / "apks" / "Afterlight.apk"
+    single_info = package_info(single, sdk) if single.is_file() else ""
     failures = []
     for rev in revisions:
         code, sha = rev["code"], rev["sha"]
@@ -49,6 +57,8 @@ def publish(work, sdk, revisions):
             print(f"Keeping already published {tag} on retry")
             continue
         apk = work / "apks" / f"unsigned-{code}-{sha}" / "Afterlight.apk"
+        if f" versionCode='{code}' " in single_info:
+            apk = single
         if not apk.is_file():
             failures.append(f"{tag} (missing APK)")
             continue
