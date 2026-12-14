@@ -73,6 +73,10 @@ func _check_playback(at: Vector2) -> void:
 	await _capture("slow-motion")
 	_tap(at + panel.PAUSE.get_center())
 	var frozen: float = camp.plume.get_shader_parameter("seconds")
+	camp.selected = 9
+	camp.rotate_log(0.0)
+	camp.selected = 0
+	_check(camp.plume.get_shader_parameter("seconds") == frozen, "Wood edit advanced paused playback")
 	_tap(at + panel._playback_button(1).get_center())
 	await _settle()
 	_check(camp.playback == 0.5 and camp.plume.get_shader_parameter("seconds") == frozen, "Paused speed change")
@@ -164,6 +168,19 @@ func _run() -> void:
 	var high := camp.camera.unproject_position(camp.log_nodes[camp.selected].position)
 	_check(high.y > 0 and high.x < at.x, "Tall stack is out of frame")
 	await _capture("wood-full")
+	# The tall tower was assembled while paused. It should topple under its
+	# own weight once released, long before a pile of cold logs burns away.
+	var tower_height := camp.stack_top
+	var pieces := camp.log_count()
+	var end := camp.stats[14] + 3.0
+	camp.speed = 1.0
+	_key(KEY_SPACE)
+	for i in 360:
+		await process_frame
+		if camp.stats[14] >= end:
+			break
+	_check(camp.stack_top < tower_height * 0.7 and camp.log_count() == pieces, "Unstable tower did not fall intact")
+	await _capture("wood-settled")
 	_tap(at + panel.LARGE.get_center())
 	_check(not camp.small and not panel.opened and not panel.paused, "Restart large")
 	_check(camp.log_nodes[1].length_m > 0.7 and camp.model.bed() != ash, "New stack or clearing")

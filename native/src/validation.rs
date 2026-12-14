@@ -4,8 +4,47 @@ use crate::fuel::*;
 use glam::{Vec3, Vec4};
 
 fn step(pile: &mut Pile, flow: &mut Flow) {
+    // Accelerate wood evolution independently of gas and contact timesteps
+    // so the suite can follow a full burn through to cold ash.
     pile.advance(flow, 12.0);
     flow.advance(0.16);
+}
+
+#[test]
+fn a_breeze_ventilates_the_smoky_center_of_the_default_stack() {
+    // Average over the flicker cycle. Compare the air between the logs with
+    // the rim at the same height, excluding solid wood from both samples.
+    fn sample(wind: f32) -> [Vec4; 2] {
+        let mut pile = Pile::small(0.18);
+        let mut flow = Flow::new();
+        let mut samples = [Vec4::ZERO; 2];
+        for tick in 0..144 {
+            pile.advance(&mut flow, crate::WOOD_RATE);
+            flow.advance(wind);
+            if tick < 36 || tick % 4 != 0 {
+                continue;
+            }
+            for (i, g) in flow.gas.iter().enumerate() {
+                let p = pos(i);
+                let r = p.with_y(0.).length();
+                if flow.solid[i] || !(0.02..0.21).contains(&p.y) || r > 0.21 {
+                    continue;
+                }
+                samples[usize::from(r > 0.092)] += Vec4::new(1. - g.q.w, g.q.z, g.v.w, 1.);
+            }
+        }
+        samples.map(|sum| sum / sum.w)
+    }
+    let [center, rim] = sample(0.);
+    let [breeze, _] = sample(2.);
+    assert!(
+        center.x < 0.5 * rim.x && center.y > 2. * rim.y,
+        "{center:?} {rim:?}"
+    );
+    assert!(
+        breeze.x > center.x && breeze.z > center.z,
+        "{breeze:?} {center:?}"
+    );
 }
 
 // Compare only logs that begin with no glowing kindling. Use actual loss of

@@ -5,6 +5,8 @@ use crate::flow::*;
 use glam::{Vec3, Vec4};
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
+mod mechanics;
+
 const AX: usize = 24;
 const AZ: usize = 12;
 pub const N: usize = AX * AZ;
@@ -44,6 +46,8 @@ pub struct Log {
     pub base: Vec3,
     pub axis: Vec3,
     pub roll: f32,
+    velocity: Vec3,
+    spin: Vec3,
     pub length: f32,
     pub radius: f32,
     pub r: f32,
@@ -55,8 +59,8 @@ pub struct Pile {
     pub bed: AshBed,
     pub flammability: f32,
     next_id: u32,
-    retired_volume: f32,
-    retired_ash: f32,
+    retired_volume: f64,
+    retired_ash: f64,
     pub logs: Vec<Log>,
     pub steam: f32,
     pub embers: f32,
@@ -112,6 +116,8 @@ impl Log {
             base,
             axis,
             roll: 0.,
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
             length,
             radius: r,
             r,
@@ -182,104 +188,33 @@ impl Log {
         part.base = self.base + self.axis * (sign * (self.length * 0.25 + self.r * 0.14));
         part.axis = glam::Quat::from_rotation_y(sign * 0.085) * self.axis;
         part.roll = self.roll;
+        part.spin = self.spin;
+        part.velocity = self.velocity + self.spin.cross(part.base - self.base);
         part.orient();
         part
     }
 
     fn orient(&mut self) {
-        let side = self.axis.cross(Vec3::Y).normalize();
+        let side = self.axis.cross(Vec3::Y).normalize_or(Vec3::Z);
         let up = side.cross(self.axis);
         self.normals = std::array::from_fn(|k| {
             let th = self.roll + TAU * (k as f32 + 0.5) / AZ as f32;
             up * th.cos() + side * th.sin()
         });
     }
-
-    // Minimize center height over pitch, constrained by the ash bed and
-    // the current radii of the logs below. Track which samples carry load.
-    fn rest(&mut self, below: &[Log], bed: &AshBed) -> Vec<Contact> {
-        let flat = (self.axis * Vec3::new(1., 0., 1.)).normalize();
-        let mut floors = [0.; AX + 1];
-        let mut supports = [None; AX + 1];
-        let length = self.length;
-        let span = |k: usize| (k as f32 / AX as f32 - 0.5) * length;
-        for (k, h) in floors.iter_mut().enumerate() {
-            let point = self.base + flat * span(k);
-            let r = self.radius_at(span(k));
-            *h = r + 0.001 + bed.height(point) * 0.82;
-            for (j, b) in below.iter().enumerate() {
-                let u = b.axis * Vec3::new(1., 0., 1.);
-                let t = (point - b.base).dot(u) / u.length_squared();
-                // Flat cuts do not form rounded supports beyond their ends.
-                // This lets the two halves of a break fall side by side.
-                if t.abs() > b.length * 0.5 + flat.cross(u.normalize()).length() * r {
-                    continue;
-                }
-                let t = t.clamp(-b.length * 0.5, b.length * 0.5);
-                let q = b.base + b.axis * t;
-                let d = point - q;
-                let dy2 = ((r + b.radius_at(t)) * 0.973).powi(2) - d.x * d.x - d.z * d.z;
-                if dy2 > 0. {
-                    let top = r + (q.y + dy2.sqrt() - r) * b.foot() * self.foot();
-                    if top > *h {
-                        *h = top;
-                        supports[k] =
-                            Some((j, ((0.5 + t / b.length) * AX as f32).round() as usize));
-                    }
-                }
-            }
-        }
-        let height_at = |slope: f32| {
-            floors
-                .iter()
-                .enumerate()
-                .map(|(i, y)| y - span(i) * slope)
-                .fold(0., f32::max)
-                + slope.abs() * 0.003
-        };
-        let (mut lo, mut hi) = (-0.38, 0.38);
-        for _ in 0..22 {
-            let left = (2. * lo + hi) / 3.;
-            let right = (lo + 2. * hi) / 3.;
-            if height_at(left) < height_at(right) {
-                hi = right;
-            } else {
-                lo = left;
-            }
-        }
-        let mut angle = (lo + hi) * 0.5;
-        if self.base.y == 0. {
-            self.base.y = height_at(angle);
-        } else {
-            angle = self.axis.y + ((angle - self.axis.y) * 0.13).clamp(-0.015, 0.015);
-            self.base.y += ((height_at(angle) - self.base.y) * 0.20).clamp(-0.009, 0.003);
-        }
-        self.axis = flat * (1. - angle * angle).sqrt() + Vec3::Y * angle;
-        self.orient();
-        floors
-            .iter()
-            .enumerate()
-            .filter_map(|(k, y)| {
-                (self.base.y + span(k) * angle <= y + 0.002).then_some(Contact {
-                    column: k,
-                    below: supports[k],
-                })
-            })
-            .collect()
-    }
 }
 impl Pile {
     pub fn new(wet: f32) -> Self {
         let logs = vec![
-            Log::new(-0.208, 0.035, 73., 0.76, 0.078, false, wet * 0.68),
-            Log::new(0.184, -0.025, 97., 0.74, 0.069, false, wet),
-            Log::new(-0.067, 0.01, 84., 0.49, 0.036, true, 0.04),
-            Log::new(0.044, -0.006, 95., 0.58, 0.045, true, 0.04),
-            Log::new(-0.025, 0.064, 15., 0.31, 0.032, true, 0.028),
-            Log::new(0.012, -0.092, -21., 0.32, 0.028, true, 0.028),
-            Log::new(0.048, -0.169, -19., 0.792, 0.084, false, wet * 0.83),
-            Log::new(-0.035, 0.155, 9., 0.84, 0.062, false, wet * 0.39),
-            Log::new(-0.088, -0.062, 38., 0.675, 0.053, false, wet * 1.15),
+            Log::new(-0.176, 0.015, 87., 0.76, 0.075, false, wet * 0.68),
+            Log::new(0.177, -0.012, 94., 0.74, 0.072, false, wet),
+            Log::new(-0.051, 0.01, 89., 0.49, 0.036, true, 0.04),
+            Log::new(0.045, -0.006, 91., 0.58, 0.045, true, 0.04),
+            Log::new(-0.012, 0.044, 8., 0.31, 0.032, true, 0.028),
+            Log::new(0.010, -0.043, -9., 0.32, 0.028, true, 0.028),
+            Log::new(0.004, -0.148, -3., 0.792, 0.080, false, wet * 0.83),
+            Log::new(-0.001, 0.128, 3., 0.84, 0.067, false, wet * 0.39),
+            Log::new(-0.017, -0.006, 65., 0.675, 0.053, false, wet * 1.15),
         ];
         Self::stack(logs)
     }
@@ -292,19 +227,23 @@ impl Pile {
             Log::new(0.023, -0.006, 94., 0.223, 0.022, true, 0.04),
             Log::new(-0.012, 0.036, 12., 0.155, 0.018, true, 0.028),
             Log::new(0.004, -0.046, -15., 0.149, 0.018, true, 0.028),
-            Log::new(0.017, -0.080, -12., 0.311, 0.038, false, wet * 0.83),
-            Log::new(-0.009, 0.073, 8., 0.305, 0.034, false, wet * 0.39),
-            Log::new(-0.025, -0.018, 46., 0.283, 0.029, false, wet * 1.15),
+            Log::new(0.008, -0.095, -4., 0.311, 0.038, false, wet * 0.83),
+            Log::new(-0.004, 0.086, 3., 0.305, 0.034, false, wet * 0.39),
+            Log::new(0.001, 0.002, 59., 0.283, 0.029, false, wet * 1.15),
         ])
     }
 
     fn stack(mut logs: Vec<Log>) -> Self {
-        for (i, l) in logs.iter_mut().enumerate() {
+        let bed = AshBed::new();
+        for i in 0..logs.len() {
+            let (below, rest) = logs.split_at_mut(i);
+            let l = &mut rest[0];
+            l.place_on(below, &bed);
             l.id = i as u32 + 1;
             l.source = l.id;
         }
         Self {
-            bed: AshBed::new(),
+            bed,
             flammability: 1.,
             retired_volume: 0.,
             retired_ash: 0.,
@@ -343,7 +282,11 @@ impl Pile {
         if reserved > MAX_PIECES {
             return 0;
         }
-        l.rest(&self.logs, &self.bed);
+        if kindling {
+            l.place_on(&self.logs, &self.bed);
+        } else {
+            l.place_near_center(&self.logs, &self.bed);
+        }
         if l.base.y > 1.29 {
             return 0;
         }
@@ -367,16 +310,9 @@ impl Pile {
         let mut l = self.logs.remove(index);
         let (base, axis) = (l.base, l.axis);
         l.axis = Vec3::new(yaw.cos(), 0., -yaw.sin());
-        // Limit translation by the farthest corner of the projected log.
-        // A long piece still has room to slide sideways inside the ring.
-        let target = Vec3::new(x, 0., z);
-        let direction = target.normalize_or_zero();
-        let half = 0.5 * l.length;
-        let span = half * direction.dot(l.axis).abs() + l.radius * direction.cross(l.axis).length();
-        let limit =
-            (span * span + PIT_RADIUS.powi(2) - half * half - l.radius.powi(2)).sqrt() - span;
-        l.base = target.clamp_length_max(limit);
-        l.rest(&self.logs, &self.bed);
+        l.base = Vec3::new(x, 0., z);
+        l.contain();
+        l.place_on(&self.logs, &self.bed);
         if l.base.y > 1.29 {
             l.base = base;
             l.axis = axis;
@@ -384,6 +320,11 @@ impl Pile {
             self.logs.insert(index, l);
             return false;
         }
+        // Carry a little of the last lateral handling motion into release.
+        // A dragged round log can roll past the top of a parallel support.
+        let side = l.axis.cross(Vec3::Y);
+        l.velocity = side * (l.base - base).dot(side).clamp(-0.085, 0.085);
+        l.spin = Vec3::ZERO;
         self.logs.push(l);
         true
     }
@@ -396,20 +337,16 @@ impl Pile {
         true
     }
 
-    fn contacts(&mut self) -> Vec<Vec<Contact>> {
-        (0..self.logs.len())
-            .map(|n| {
-                let (below, rest) = self.logs.split_at_mut(n);
-                rest[0].rest(below, &self.bed)
-            })
-            .collect()
-    }
-
     // Pass the weight of the upper pieces down through actual contacts.
     // Compare bending moment at midspan with the remaining section modulus.
     fn fracture(&mut self, contacts: &[Vec<Contact>]) {
         let mut loads = vec![[0.; AX + 1]; self.logs.len()];
-        for n in (0..self.logs.len()).rev() {
+        // A piece may now roll under an older one. Use height for load
+        // transfer, but keep stable piece indices until all reactions pass.
+        let mut order: Vec<_> = (0..self.logs.len()).collect();
+        order.sort_unstable_by(|&a, &b| self.logs[b].base.y.total_cmp(&self.logs[a].base.y));
+        let mut fractures = Vec::new();
+        for n in order {
             let l = &self.logs[n];
             let supports = &contacts[n];
             if supports.is_empty() || l.foot() == 0. {
@@ -447,19 +384,22 @@ impl Pile {
             }
             // Approximate effective strength in Pa. A charred center has
             // very little tensile strength, even if the ends remain intact.
-            let strength = 1.5e6 * core_wood.powi(2) + 5500. * core_char;
+            let strength = 9.0e6 * core_wood.powi(2) + 5500. * core_char;
             let capacity = FRAC_PI_4 * l.radius_at(0.).powi(3) * strength;
             if l.can_split() && moment.abs() > capacity.max(0.0005) {
-                let left = l.half_log(-1, self.next_id);
-                let right = l.half_log(1, self.next_id + 1);
-                self.next_id += 2;
-                self.logs.splice(n..=n, [left, right]);
+                fractures.push(n);
             }
+        }
+        fractures.sort_unstable();
+        for n in fractures.into_iter().rev() {
+            let left = self.logs[n].half_log(-1, self.next_id);
+            let right = self.logs[n].half_log(1, self.next_id + 1);
+            self.next_id += 2;
+            self.logs.splice(n..=n, [left, right]);
         }
     }
 
     pub fn settle(&mut self, flow: &mut Flow) {
-        self.contacts();
         self.mask(flow);
         self.summarize();
     }
@@ -469,27 +409,29 @@ impl Pile {
     fn summarize(&mut self) {
         self.peak = AIR;
         self.moisture = 0.;
-        self.ash = self.retired_ash;
+        // Keep extra precision when regrouping patches into new halves or
+        // retired pieces, so neither transition can reduce the spent share.
+        let mut ash = self.retired_ash;
         self.embers = 0.;
         self.glow_pos = Vec3::ZERO;
         let mut volume = 0.;
         for l in &self.logs {
-            volume += l.volume();
+            volume += l.volume() as f64;
             let mut spent = 0.;
             for (i, p) in l.patches.iter().enumerate() {
                 self.peak = self.peak.max(p.t);
                 self.moisture += p.water * (l.volume() / N as f32);
-                spent += p.ash;
+                spent += p.ash as f64;
                 let r = l.profile[i % AX];
                 let glow = p.glow() * TAU * r * l.length / N as f32;
                 self.embers += glow;
                 self.glow_pos += (l.at(i) + l.normals[i / AX] * r) * glow;
             }
-            self.ash += spent * (l.volume() / N as f32);
+            ash += spent * (l.volume() as f64 / N as f64);
         }
         self.glow_pos /= self.embers.max(0.00001);
-        self.moisture /= volume.max(1e-8);
-        self.ash = sat(self.ash / (self.retired_volume + volume).max(1e-8));
+        self.moisture /= volume.max(1e-8) as f32;
+        self.ash = sat((ash / (self.retired_volume + volume).max(1e-8)) as f32);
     }
 
     fn mask(&self, flow: &mut Flow) {
@@ -511,6 +453,14 @@ impl Pile {
         for l in &self.logs {
             if l.foot() == 0. {
                 continue;
+            }
+            // A thin stick can roll between grid samples. Keep its core
+            // impermeable until the char is soft enough to collapse.
+            if l.foot() == 1. {
+                let center = cell(l.base);
+                flow.solid[center] = true;
+                flow.distance[center] = 0.;
+                flow.gas[center] = Gas::default();
             }
             let ext = l.length * 0.5 * l.axis.abs() + Vec3::splat(l.radius + 0.14);
             let lo = cell(l.base - ext);
@@ -535,7 +485,7 @@ impl Pile {
         }
     }
     pub fn advance(&mut self, flow: &mut Flow, speed: f32) {
-        let contacts = self.contacts();
+        let contacts = mechanics::step(&mut self.logs, &self.bed);
         self.fracture(&contacts);
         self.mask(flow);
         // Approximate view factors to four radiant segments per log.
@@ -574,9 +524,26 @@ impl Pile {
                 let radius = l.profile[i % AX];
                 let area = TAU * radius * l.length / N as f32;
                 let pt = l.at(i) + n * radius;
-                let idx = cell(pt + n * 0.019);
+                // Bark crevices can reach air even when the gas sample falls
+                // inside another solid. Use a nearby open cell in the plane
+                // of the surface and limit the flux through the narrow gap.
+                let target = pt + n * 0.019;
+                let mut idx = cell(target);
+                let mut exposure = 1.;
+                if flow.solid[idx] {
+                    exposure = 0.;
+                    let side = n.cross(l.axis);
+                    for axis in [side, -side, l.axis, -l.axis] {
+                        let neighbor = cell(target + axis * DX);
+                        if !flow.solid[neighbor] {
+                            idx = neighbor;
+                            exposure = 0.45;
+                            break;
+                        }
+                    }
+                }
                 let q = flow.gas[idx].q;
-                let o2 = (flow.oxygen - q.w).max(0.);
+                let o2 = exposure * (flow.oxygen - q.w).max(0.);
                 let mut radiation = 0.;
                 for &(b, center, r, flux) in &sources {
                     if b == j {
@@ -634,10 +601,13 @@ impl Pile {
                     // Convert flux per surface area to grid sources. Keep gas
                     // time at 1x while accelerating solid evolution for viewing.
                     let flux = area / (DX * DX) * DT;
+                    // Wood gas is hot when released but does not supply
+                    // flame heat until it mixes and burns in the gas solver.
                     let heat = ambient
+                        * (0.42 + 0.58 * sat((p.t - AIR - 1000. * q.x) / 400.))
                         * (sat((p.t - 150.) / 430.) * 4.2 * sat((p.wood + p.charcoal()) * 5.)
-                            + vol * 7.);
-                    let soot = evap / dt * thickness * 94. + vol * (0.18 + 0.77 * (1. - sat(o2)));
+                            + vol * 6.);
+                    let soot = evap / dt * thickness * 75. + vol * (0.12 + 0.32 * (1. - sat(o2)));
                     // A fraction of the vapour and pyrolysis products travels
                     // along the grain. A nearer cut is a shorter escape path.
                     let u = ((i % AX) as f32 + 0.5) / AX as f32;
@@ -647,7 +617,12 @@ impl Pile {
                     let soot = soot - through;
                     releases.push((
                         idx,
-                        Vec4::new(heat, vol * 12., soot, oxid / dt * 350.) * flux,
+                        Vec4::new(
+                            heat * exposure,
+                            vol * 4.5 * exposure,
+                            soot,
+                            oxid / dt * 155.,
+                        ) * flux,
                     ));
                 }
             }
@@ -687,9 +662,9 @@ impl Pile {
         // textures and heat solvers around for the rest of the session.
         self.logs.retain(|l| {
             if l.foot() == 0. && l.patches.iter().all(|p| p.t < 230.) {
-                self.retired_volume += l.volume();
-                self.retired_ash +=
-                    l.patches.iter().map(|p| p.ash).sum::<f32>() * (l.volume() / N as f32);
+                self.retired_volume += l.volume() as f64;
+                self.retired_ash += l.patches.iter().map(|p| p.ash as f64).sum::<f64>()
+                    * (l.volume() as f64 / N as f64);
                 false
             } else {
                 true
@@ -698,7 +673,7 @@ impl Pile {
         self.summarize();
         for (i, dq) in releases {
             let a = &mut flow.gas[i];
-            a.q = (a.q + dq).min(Vec4::new(1.25, 1.7, 1.2, flow.oxygen));
+            a.q = (a.q + dq).min(Vec4::new(1.25, 0.56, 1.2, flow.oxygen));
         }
     }
 }

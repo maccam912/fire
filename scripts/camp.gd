@@ -4,6 +4,7 @@ const Clearing = preload("res://scenery/clearing.gd")
 const Timber = preload("res://wood/log.gd")
 const Audio = preload("res://sound/fire_audio.gd")
 const STEP := 1.0 / 36.0
+enum Update { EDIT, SNAP, BLEND }
 var model := Hearth.new()
 var controls := preload("res://scripts/controls.gd").new()
 var tour := false
@@ -39,7 +40,7 @@ var flammability := 1.0
 var small := true
 var yaw := 0.44
 var elevation := 0.285
-var distance := 1.18
+var distance := 1.39
 var captures := {}
 var frame := 0
 var record := false
@@ -79,7 +80,7 @@ func _ready() -> void:
 		if arg == "--film":
 			record = true
 	if not small and not override_distance:
-		distance = 1.84
+		distance = 1.91
 	if OS.has_feature("android"):
 		get_viewport().scaling_3d_scale = clampf(600.0/get_viewport().size.y,0.35,1.0)
 	RenderingServer.set_default_clear_color(Color("111722"))
@@ -95,7 +96,7 @@ func _ready() -> void:
 	for i in 24:
 		model.tick(wind,1.0,oxygen,flammability)
 	_update_view()
-	_display()
+	_display(Update.SNAP)
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
 	controls.camp = self
@@ -111,9 +112,9 @@ func relight() -> void:
 	for i in 24:
 		model.tick(wind,1.0,oxygen,flammability)
 	flame.position = Vector3(0,0.38,0)
-	distance = 1.18 if small else 1.84
+	distance = 1.39 if small else 1.91
 	_update_view()
-	_display()
+	_display(Update.SNAP)
 
 func log_count() -> int:
 	return log_nodes.size()
@@ -271,11 +272,11 @@ func _sync_wood(interpolate: bool) -> void:
 	if not live.has(selected):
 		selected = 0
 
-func _display(interpolate := false) -> void:
+func _display(mode := Update.EDIT) -> void:
 	# During slow motion, reuse two atlases and upload only on solver ticks.
-	# A reset or direct wood edit always shows the new pose immediately.
+	# A wood edit updates the solid mask in place, preserving the playback clock.
 	var image := _volume()
-	if interpolate:
+	if mode == Update.BLEND:
 		var spare := previous_atlas
 		previous_atlas = atlas
 		if spare:
@@ -285,13 +286,17 @@ func _display(interpolate := false) -> void:
 			atlas = ImageTexture.create_from_image(image)
 		plume.set_shader_parameter("previous_grid",previous_atlas)
 		plume.set_shader_parameter("grid",atlas)
+		previous_stats = stats
 	else:
 		atlas.update(image)
+		if mode == Update.SNAP:
+			previous_stats = PackedFloat32Array()
 	bed.display(model.bed())
-	_sync_wood(interpolate)
-	previous_stats = stats if interpolate else PackedFloat32Array()
+	_sync_wood(mode == Update.BLEND)
 	stats = model.stats()
-	if not interpolate:
+	if mode == Update.EDIT:
+		_present(1.0 if previous_stats.is_empty() else remainder / STEP,0.0)
+	elif mode == Update.SNAP:
 		_present(1.0,1.0)
 
 func _present(weight: float, elapsed_ticks: float) -> void:
@@ -336,12 +341,16 @@ func _process(dt:float) -> void:
 	var edit := 1.0 if controls.editing() else 0.0
 	# Pull back for tall stacks. Keep the camera still during a drag.
 	var fit := maxf(0.0,stack_top-(0.34 if small else 0.55))
-	if controls.drag == "log":
+	if controls.drag in ["log", "move_log"]:
 		fit = extra_height
 	if panel_shift != overlay or editing_view != edit or extra_height != fit:
 		panel_shift = move_toward(panel_shift,overlay,dt*5.0)
 		editing_view = move_toward(editing_view,edit,dt*3.5)
-		extra_height = move_toward(extra_height,fit,dt*1.3)
+		# Reframe rapid additions promptly and ease back in as the pile settles.
+		var rate := 7.5 if fit > extra_height else 4.5
+		extra_height = lerpf(extra_height,fit,1.0-exp(-dt*rate))
+		if absf(extra_height-fit) < 0.0005:
+			extra_height = fit
 		_update_view()
 	for id in log_nodes:
 		log_nodes[id].highlight(id == selected and controls.editing())
@@ -359,7 +368,7 @@ func _process(dt:float) -> void:
 			while remainder >= STEP:
 				remainder -= STEP
 				drift += model.tick(wind,speed,oxygen,flammability)*STEP
-			_display(playback < 1.0)
+			_display(Update.BLEND if playback < 1.0 else Update.SNAP)
 		if not previous_stats.is_empty():
 			_present(remainder / STEP,elapsed / STEP)
 	frame += 1

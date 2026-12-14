@@ -5,6 +5,9 @@ mod fuel;
 mod picking;
 use flow::*;
 use fuel::*;
+// Accelerate only material changes with the fuel slider. One second of
+// surface kinetics spans four seconds of airflow and rigid body motion.
+const WOOD_RATE: f32 = 0.25;
 struct Cinder;
 #[gdextension]
 unsafe impl ExtensionLibrary for Cinder {}
@@ -43,7 +46,8 @@ impl Hearth {
     fn tick(&mut self, wind: f32, speed: f32, oxygen_percent: f32, flammability: f32) -> f32 {
         self.flow.oxygen = oxygen_percent.clamp(0., 42.) / 21.;
         self.pile.flammability = flammability.clamp(0.25, 2.);
-        self.pile.advance(&mut self.flow, speed.clamp(0.1, 12.));
+        self.pile
+            .advance(&mut self.flow, WOOD_RATE * speed.clamp(0.1, 12.));
         self.flow.advance(wind.clamp(-6., 6.));
         self.flow.wind
     }

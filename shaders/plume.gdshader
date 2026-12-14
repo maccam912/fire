@@ -64,7 +64,7 @@ void fragment() {
 	float last=0.0;
 	vec3 light=vec3(0.0);
 	float transmittance=1.0;
-	vec3 advect=vec3(drift*0.4,seconds*1.68,0.0);
+	vec3 advect=vec3(drift*0.4,seconds*0.93,0.0);
 	for(int k=0;k<155;k++) {
 		if(t>=end || transmittance<0.012) break;
 		vec3 p=origin+t*dir;
@@ -78,7 +78,7 @@ void fragment() {
 		float lift=smoothstep(0.19,1.0,raw.a);
 		vec3 coord=(p-advect)*vec3(1.1,0.50,1.1);
 		vec4 eddy=textureLod(turbulence,coord,0.0)-0.5;
-		vec4 fine=textureLod(turbulence,coord*2.15+eddy.rgb*0.16+seconds*0.29,0.0)-0.5;
+		vec4 fine=textureLod(turbulence,coord*2.15+eddy.rgb*0.16+seconds*0.16,0.0)-0.5;
 		vec4 g=field(p+(eddy.xyz+0.23*fine.zxy)*lift*0.152);
 		float ripple=eddy.w+fine.w*0.32;
 		float activity=g.g*1.11;
@@ -86,22 +86,24 @@ void fragment() {
 		float sheet=mixture*0.59+activity*0.53+ripple*(0.076+0.48*lift);
 		float edge=smoothstep(0.0,0.16,min(min(0.875-abs(p.x),0.75-abs(p.z)),1.719-p.y));
 		float mask=smoothstep(0.08,0.23,raw.a)*edge;
-		float reactive=smoothstep(0.015,0.15,activity)*mask*smoothstep(0.025,0.09,p.y);
-		float front=layer(last,sheet,0.515,0.044);
+		float reactive=smoothstep(0.018,0.17,activity)*mask*smoothstep(0.025,0.09,p.y);
+		float front=layer(last,sheet,0.50,0.038);
 		float lean=layer(last,sheet,0.383,0.052);
 		float inner=layer(last,sheet,0.59,0.15);
 		float clear=(1.0-lift)*smoothstep(0.16,0.32,raw.a);
 		// Soot incandescence and a faint chemiluminescent zone on the
 		// air side. This is a two-band approximation, not spectroscopy.
-		float soot=reactive*(1.0-0.83*clear)*(front*45.0+inner*4.0+smoothstep(0.48,0.9,sheet)*0.73);
-		float blue=reactive*lean*(0.44+10.0*clear)*(1.0-smoothstep(0.19,0.62,g.b));
-		vec3 radiance=soot*vec3(1.0,0.079+front*0.23+0.04*inner,0.006+0.011*front)
+		float soot=reactive*(1.0-0.76*clear)*(front*40.0+inner*2.2);
+		float blue=reactive*lean*(0.32+5.8*clear)*(1.0-smoothstep(0.12,0.48,g.b));
+		vec3 radiance=soot*vec3(1.0,0.085+front*0.24+0.04*inner,0.006+0.011*front)
 				+blue*vec3(0.041,0.26,1.0);
-		float density=g.b*mask*max(0.08,1.0+ripple*lift*2.8)*(1.0-0.94*smoothstep(0.09,0.45,activity));
-		vec3 scatter=vec3(0.13,0.15,0.19)+vec3(0.33,0.16,0.084)*intensity*exp(-p.y*3.2);
+		float density=g.b*mask*max(0.05,1.0+ripple*lift*3.4)*(1.0-0.85*smoothstep(0.09,0.45,activity));
+		vec3 scatter=vec3(0.064,0.078,0.103)+vec3(0.24,0.115,0.055)*intensity*exp(-p.y*3.8);
 		float ds=min(step_m,end-t);
-		float atten=exp(-ds*(density*11.0+soot*0.105));
-		light+=transmittance*ds*(density*11.0*scatter+radiance);
+		// Hot soot also absorbs light from the back of the flame. This
+		// keeps overlapping flame sheets from washing out the whole pile.
+		float atten=exp(-ds*(density*7.2+soot*0.29));
+		light+=transmittance*ds*(density*7.2*scatter+radiance);
 		last=sheet;
 		transmittance*=atten;
 		t+=step_m;

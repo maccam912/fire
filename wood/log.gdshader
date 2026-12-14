@@ -142,8 +142,8 @@ void fragment() {
 	// Char insulates its face. Fissures expose hotter material underneath.
 	float heat = clamp((fuel.r - 0.36) / 0.54, 0.0, 1.2);
 	float hot = heat * heat;
-	float exposure = pow(split, 1.62) + 0.002 + 0.16 * smoothstep(0.53, 0.92, grain);
-	float intensity = 13.5 * hot * heat * exposure * (0.14 + 1.6 * smoothstep(0.24, 0.81, grain + (0.55 - depth) * 0.57));
+	float exposure = pow(split, 1.85) + 0.002 + 0.082 * smoothstep(0.53, 0.92, grain);
+	float intensity = 10.8 * hot * heat * exposure * (0.14 + 1.6 * smoothstep(0.24, 0.81, grain + (0.55 - depth) * 0.57));
 	intensity *= smoothstep(0.0, 0.14, fuel.b + 0.25 * (1.0 - fuel.g));
 	intensity *= 1.0 - smoothstep(0.48, 1.0, fuel.a);
 	EMISSION = vec3(1.0, 0.011 + 0.17 * hot * split, 0.012 * hot * split) * intensity;
