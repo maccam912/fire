@@ -1,0 +1,11 @@
+.godot/
+native/target/
+bin/*.dylib
+bin/*.so
+build/*
+!build/.gdignore
+captures/*
+!captures/.gdignore
+.DS_Store
+*.keystore
+*.jks

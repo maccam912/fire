@@ -1,0 +1,16 @@
+[package]
+name = "cinder"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+godot = { version = "=0.5.5", default-features = false, features = ["api-4-6"] }
+glam = "=0.32.1"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "debuginfo"

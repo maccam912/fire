@@ -1,0 +1,107 @@
+name: Afterlight Android
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  revisions:
+    if: github.ref_type == 'branch' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Number all commits in this push
+        id: plan
+        run: python3 .github/scripts/revisions.py
+
+  build:
+    needs: revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.revisions.outputs.matrix) }}
+    env:
+      CODE: ${{ matrix.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/afterlight
+          key: afterlight-linux-${{ hashFiles('.github/scripts/install.sh') }}
+      - name: Install Godot, Android and Rust
+        run: bash .github/scripts/install.sh
+      - name: Test the native model and Godot controls
+        run: |
+          cargo test --locked --release --manifest-path native/Cargo.toml
+          ./tools/native.sh desktop
+          ./tools/native.sh android
+          ./tools/godot.sh --headless --import
+          timeout 180 ./tools/godot.sh --headless --fixed-fps 30 --script res://tools/interaction_test.gd
+      - name: Export unsigned ARM64 APK
+        run: |
+          sed -i -e "s|^version/code=.*|version/code=$CODE|" \
+                 -e "s|^version/name=.*|version/name=\"0.3.$CODE\"|" \
+                 -e 's|^package/signed=.*|package/signed=false|' export_presets.cfg
+          mkdir -p build
+          ./tools/godot.sh --headless --export-release Android build/Afterlight.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.code }}-${{ matrix.sha }}
+          path: build/Afterlight.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    needs: [revisions, build]
+    # Failed builds must not prevent other commits in the same push from shipping.
+    if: ${{ !cancelled() && needs.revisions.result == 'success' && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    # Only one publisher at a time can promote a release to Latest.
+    concurrency:
+      group: afterlight-releases
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*
+          path: ${{ runner.temp }}/apks
+      - name: Install Android signing tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.1.0"'
+      - name: Verify, sign and publish numbered releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REVISIONS: ${{ needs.revisions.outputs.matrix }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/afterlight.jks"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/afterlight.jks"
+          unset ANDROID_KEYSTORE_BASE64
+          python3 .github/scripts/publish.py
