@@ -29,6 +29,13 @@ pub struct Gas {
     pub v: Vec4, // xyz velocity and a short-lived combustion tracer
     pub q: Vec4, // temperature, fuel, smoke (including condensed vapour), oxygen deficit
 }
+impl Gas {
+    // The plume shader locates the glowing layer where hot wood gas meets
+    // fresh air using heat, remaining fuel and consumed oxygen together.
+    pub fn flame_mixture(&self) -> f32 {
+        self.q.x * 0.58 + (self.q.y + self.q.w) * 0.42
+    }
+}
 pub struct Flow {
     pub gas: Vec<Gas>,
     next: Vec<Gas>,
@@ -77,7 +84,7 @@ fn trilerp(f: &[Gas], solid: &[bool], p: Vec3, here: usize) -> Gas {
 
 // Species are relative concentrations. This coefficient relates one unit
 // of wood gas to its oxygen demand in units of ordinary air.
-const AIR_DEMAND: f32 = 1.12;
+const AIR_DEMAND: f32 = 0.4;
 
 #[inline]
 fn react(a: &mut Gas, oxygen: f32) {
@@ -151,6 +158,9 @@ impl Flow {
         let gust = 1.0 + 0.21 * (self.t * 2.3).sin() + 0.12 * (self.t * 4.91).cos();
         self.wind += (wind * gust - self.wind) * 0.16;
         let breeze = Vec4::new(self.wind, 0., 0.09 * (self.t * 2.1).sin(), 0.);
+        // Damp fast columns more than drifting smoke. Ease this extra drag
+        // as a breeze ventilates the fire, up to a wind speed of 2 m/s.
+        let extra_drag = 0.20 - 0.10 * self.wind.abs().min(2.);
         let old = &self.gas;
         let oxygen = self.oxygen;
         let out = &mut self.next;
@@ -195,7 +205,7 @@ impl Flow {
             a.v.y = (a.v.y
                 + DT * (h * (6.5 - 1.9 * lifted) + a.q.z * 0.48)
                 + jitter * rand(&mut self.rng))
-                * 0.964;
+                * (0.89 - extra_drag * a.v.y.abs().min(1.));
             out[i] = a;
         });
         self.light = power;
@@ -204,8 +214,9 @@ impl Flow {
         let curl = &mut self.curl;
         // Mix gas species across open faces in pairs. A breeze increases
         // exchange but cannot supply oxygen to a completely sealed pocket.
-        // The old state is no longer needed after backtracing.
-        let exchange = 0.027 + 0.017 * self.wind.abs().min(4.);
+        // Mix faster in the narrow gaps around wood, where the grid misses
+        // small eddies. Even at full wind six open faces exchange < 100%.
+        let exchange = 0.035 + 0.011 * self.wind.abs().min(4.);
         interior!(i, {
             let gas = out[i].q;
             let mut delta = Vec4::ZERO;
@@ -213,7 +224,7 @@ impl Flow {
                 for j in [i - 1, i + 1, i - W, i + W, i - SL, i + SL] {
                     if !self.solid[j] {
                         let near = 1. - self.distance[i].min(self.distance[j]);
-                        delta += (out[j].q - gas) * (exchange + 0.038 * near);
+                        delta += (out[j].q - gas) * (exchange + 0.084 * near);
                     }
                 }
             }
@@ -299,10 +310,7 @@ impl Flow {
         for i in 0..COUNT {
             let j = ((i / SL / 8 * H + i / W % H) * W * 8 + (i / SL % 8) * W + i % W) * 4;
             let a = self.gas[i];
-            // A fuel-rich region surrounded by fresh air has an emissive
-            // mixing layer. Blend thermal excess with a mixture proxy
-            // (unreacted fuel and consumed oxygen) to locate that layer.
-            buf[j] = ((a.q.x * 0.58 + (a.q.y + a.q.w) * 0.42) * 155.) as u8;
+            buf[j] = (a.flame_mixture() * 155.) as u8;
             buf[j + 1] = (a.v.w * 230.) as u8;
             buf[j + 2] = (a.q.z * 200.) as u8;
             buf[j + 3] = if self.solid[i] {

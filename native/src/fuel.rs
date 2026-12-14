@@ -501,7 +501,12 @@ impl Pile {
                 }
                 if flux > 1000. {
                     let r = l.profile[k * 6 + 3];
-                    sources.push((j, l.at(k * 6 + 3), r, flux * (r * l.length / 144.)));
+                    // Spread the segment's output over 4π steradians. Its
+                    // area is 2πr × L/4. Assume 70% reaches and heats wood
+                    // after allowing for shielding and incomplete absorption.
+                    let mean_flux = flux / (6 * AZ) as f32;
+                    let intensity = 0.7 * mean_flux * r * l.length / 8.;
+                    sources.push((j, l.at(k * 6 + 3), r, intensity));
                 }
             }
         }
@@ -607,7 +612,7 @@ impl Pile {
                         * (0.42 + 0.58 * sat((p.t - AIR - 1000. * q.x) / 400.))
                         * (sat((p.t - 150.) / 430.) * 4.2 * sat((p.wood + p.charcoal()) * 5.)
                             + vol * 6.);
-                    let soot = evap / dt * thickness * 75. + vol * (0.12 + 0.32 * (1. - sat(o2)));
+                    let soot = evap / dt * thickness * 45. + vol * (0.07 + 0.19 * (1. - sat(o2)));
                     // A fraction of the vapour and pyrolysis products travels
                     // along the grain. A nearer cut is a shorter escape path.
                     let u = ((i % AX) as f32 + 0.5) / AX as f32;
@@ -619,7 +624,7 @@ impl Pile {
                         idx,
                         Vec4::new(
                             heat * exposure,
-                            vol * 4.5 * exposure,
+                            vol * 2.5 * exposure,
                             soot,
                             oxid / dt * 155.,
                         ) * flux,

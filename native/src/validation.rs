@@ -37,6 +37,8 @@ fn a_breeze_ventilates_the_smoky_center_of_the_default_stack() {
     }
     let [center, rim] = sample(0.);
     let [breeze, _] = sample(2.);
+    // Even in still air the open gaps should feed some of the reaction.
+    assert!(center.x > 0.10 && center.z > 0.04, "{center:?}");
     assert!(
         center.x < 0.5 * rim.x && center.y > 2. * rim.y,
         "{center:?} {rim:?}"
@@ -44,6 +46,64 @@ fn a_breeze_ventilates_the_smoky_center_of_the_default_stack() {
     assert!(
         breeze.x > center.x && breeze.z > center.z,
         "{breeze:?} {center:?}"
+    );
+}
+
+#[test]
+fn flames_stay_close_to_the_burning_logs() {
+    // Measure the orange front above the moving stack, before the shader
+    // adds sub-grid turbulence. Sample past ignition into the main burn.
+    fn sample(pile: &mut Pile, wind: f32) -> (f32, f32) {
+        let mut flow = Flow::new();
+        let mut height = 0.;
+        let mut smoke = 0.;
+        let mut samples = 0.;
+        for tick in 1..=270 {
+            pile.advance(&mut flow, if tick <= 24 { crate::WOOD_RATE } else { 12. });
+            flow.advance(wind);
+            if tick < 90 || tick % 6 != 0 {
+                continue;
+            }
+            let top = pile
+                .logs
+                .iter()
+                .map(|l| l.base.y + l.r + 0.5 * l.length * l.axis.y.abs())
+                .fold(0., f32::max);
+            let mut tip = 0_f32;
+            for (i, gas) in flow.gas.iter().enumerate() {
+                smoke += gas.q.z;
+                // Lower edge of the shader's orange sheet (0.50 ± 0.038).
+                let sheet = 0.59 * gas.flame_mixture() + 0.53 * gas.v.w;
+                if gas.v.w > 0.08 && sheet > 0.46 {
+                    tip = tip.max(pos(i).y);
+                }
+            }
+            height += tip - top;
+            samples += 1.;
+        }
+        (height / samples / 0.0254, smoke / samples)
+    }
+
+    // Three foot-long logs over the kindling. Cold wood at the stones
+    // should warm up without joining the fire.
+    let mut pile = Pile::small(0.18);
+    pile.logs.truncate(7);
+    let rim = [-0.365, 0.365].map(|z| {
+        let id = pile.add_log(0.305, 0.18);
+        assert!(pile.move_log(id, 0., z, 0.));
+        id
+    });
+    let (inches, smoke) = sample(&mut pile, 0.18);
+    assert!((4.0..8.0).contains(&inches), "{inches} inches");
+    assert!(smoke < 350., "smoke load {smoke}");
+    for id in rim {
+        let log = pile.logs.iter().find(|l| l.id == id).unwrap();
+        assert!(log.patches.iter().all(|p| p.wood == 1.));
+    }
+    let (fanned, _) = sample(&mut Pile::small(0.18), 2.);
+    assert!(
+        fanned > inches && fanned < 13.,
+        "{inches} vs {fanned} inches"
     );
 }
 
